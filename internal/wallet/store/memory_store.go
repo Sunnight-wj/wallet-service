@@ -2,9 +2,13 @@ package store
 
 import (
 	"context"
+	"encoding/hex"
+	"fmt"
+	"strings"
 	"sync"
 
-	"github.com/google/uuid"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"wallet-service/internal/wallet/model"
 )
@@ -20,19 +24,33 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
-func (s *MemoryStore) CreateWallet(ctx context.Context) (*model.Wallet, error) {
+func (s *MemoryStore) CreateWallet(ctx context.Context) (*model.CreateWalletResponse, error) {
 	_ = ctx
 
-	wallet := &model.Wallet{
-		WalletID: uuid.NewString(),
-		Balance:  0,
-	}
-
 	s.mu.Lock()
-	s.accounts[wallet.WalletID] = wallet
-	s.mu.Unlock()
+	defer s.mu.Unlock()
 
-	return cloneWallet(wallet), nil
+	privateKey, err := crypto.GenerateKey()
+	if err != nil {
+		return nil, err
+	}
+	address := crypto.PubkeyToAddress(privateKey.PublicKey)
+	mapKey := strings.ToLower(address.Hex())
+
+	wallet := &model.Wallet{
+		WalletID: address.Hex(),
+		Balance:  0,
+		Nonce:    0,
+	}
+	s.accounts[mapKey] = wallet
+
+	return &model.CreateWalletResponse{
+		WalletID:   wallet.WalletID,
+		Balance:    wallet.Balance,
+		Nonce:      wallet.Nonce,
+		PublicKey:  hex.EncodeToString(crypto.FromECDSAPub(&privateKey.PublicKey)),
+		PrivateKey: hex.EncodeToString(crypto.FromECDSA(privateKey)),
+	}, nil
 }
 
 func (s *MemoryStore) GetWallet(ctx context.Context, walletID string) (*model.Wallet, error) {
@@ -55,11 +73,11 @@ func (s *MemoryStore) GetWallet(ctx context.Context, walletID string) (*model.Wa
 func (s *MemoryStore) Transfer(ctx context.Context, req model.TransferRequest) (*model.TransferResponse, error) {
 	_ = ctx
 
-	sourceID, err := normalizeWalletID(req.SourceWallet)
+	sourceID, err := normalizeWalletID(req.SourceWalletID)
 	if err != nil {
 		return nil, err
 	}
-	destinationID, err := normalizeWalletID(req.DestinationWallet)
+	destinationID, err := normalizeWalletID(req.DestinationWalletID)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +86,9 @@ func (s *MemoryStore) Transfer(ctx context.Context, req model.TransferRequest) (
 	}
 	if sourceID == destinationID {
 		return nil, ErrSameWallet
+	}
+	if req.Signature == "" {
+		return nil, ErrInvalidSig
 	}
 
 	s.mu.Lock()
@@ -81,19 +102,40 @@ func (s *MemoryStore) Transfer(ctx context.Context, req model.TransferRequest) (
 	if !ok {
 		return nil, ErrWalletNotFound
 	}
+	if req.Nonce != source.Nonce+1 {
+		return nil, ErrInvalidNonce
+	}
+
+	signHash := hashTransferPayload(sourceID, destinationID, req.Amount, req.Nonce)
+	signature, err := decodeSignature(req.Signature)
+	if err != nil {
+		return nil, ErrInvalidSig
+	}
+
+	recoveredPubKey, err := crypto.SigToPub(signHash, signature)
+	if err != nil {
+		return nil, ErrInvalidSig
+	}
+	recoveredAddr := strings.ToLower(crypto.PubkeyToAddress(*recoveredPubKey).Hex())
+	if recoveredAddr != sourceID {
+		return nil, ErrUnauthorized
+	}
+
 	if source.Balance < req.Amount {
 		return nil, ErrInsufficient
 	}
 
 	source.Balance -= req.Amount
 	destination.Balance += req.Amount
+	source.Nonce = req.Nonce
 
 	return &model.TransferResponse{
-		SourceWallet:       source.WalletID,
-		DestinationWallet:  destination.WalletID,
-		Amount:             req.Amount,
-		SourceBalance:      source.Balance,
-		DestinationBalance: destination.Balance,
+		SourceWalletID:      source.WalletID,
+		DestinationWalletID: destination.WalletID,
+		Amount:              req.Amount,
+		SourceBalance:       source.Balance,
+		DestinationBalance:  destination.Balance,
+		SourceNonce:         source.Nonce,
 	}, nil
 }
 
@@ -101,17 +143,37 @@ func cloneWallet(wallet *model.Wallet) *model.Wallet {
 	return &model.Wallet{
 		WalletID: wallet.WalletID,
 		Balance:  wallet.Balance,
+		Nonce:    wallet.Nonce,
 	}
 }
 
 func normalizeWalletID(walletID string) (string, error) {
-	if walletID == "" {
+	if walletID == "" || !common.IsHexAddress(walletID) {
 		return "", ErrInvalidWalletID
+	}
+	return strings.ToLower(common.HexToAddress(walletID).Hex()), nil
+}
+
+func hashTransferPayload(sourceWalletID, destinationWalletID string, amount int64, nonce uint64) []byte {
+	payload := fmt.Sprintf("%s|%s|%d|%d", sourceWalletID, destinationWalletID, amount, nonce)
+	return crypto.Keccak256([]byte(payload))
+}
+
+func decodeSignature(signatureHex string) ([]byte, error) {
+	signatureHex = strings.TrimPrefix(signatureHex, "0x")
+	signature, err := hex.DecodeString(signatureHex)
+	if err != nil {
+		return nil, err
+	}
+	if len(signature) != 65 {
+		return nil, ErrInvalidSig
 	}
 
-	parsed, err := uuid.Parse(walletID)
-	if err != nil || parsed.Version() != 4 {
-		return "", ErrInvalidWalletID
+	if signature[64] >= 27 {
+		signature[64] -= 27
 	}
-	return parsed.String(), nil
+	if signature[64] > 1 {
+		return nil, ErrInvalidSig
+	}
+	return signature, nil
 }

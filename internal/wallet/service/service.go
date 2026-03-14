@@ -15,7 +15,7 @@ func New(repo *store.MemoryStore) *Service {
 	return &Service{repo: repo}
 }
 
-func (s *Service) CreateWallet(ctx context.Context) (*model.Wallet, error) {
+func (s *Service) CreateWallet(ctx context.Context) (*model.CreateWalletResponse, error) {
 	return s.repo.CreateWallet(ctx)
 }
 

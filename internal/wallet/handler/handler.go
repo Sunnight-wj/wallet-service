@@ -79,8 +79,12 @@ func (h *Handler) handleError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, store.ErrInvalidAmount),
 		errors.Is(err, store.ErrInvalidWalletID),
-		errors.Is(err, store.ErrSameWallet):
+		errors.Is(err, store.ErrSameWallet),
+		errors.Is(err, store.ErrInvalidNonce),
+		errors.Is(err, store.ErrInvalidSig):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrUnauthorized):
+		writeError(w, http.StatusUnauthorized, err.Error())
 	case errors.Is(err, store.ErrInsufficient):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
