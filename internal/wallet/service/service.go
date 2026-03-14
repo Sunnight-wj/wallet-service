@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 
+	"wallet-service/internal/wallet/model"
 	"wallet-service/internal/wallet/store"
 )
 
@@ -13,3 +15,14 @@ func New(repo *store.MemoryStore) *Service {
 	return &Service{repo: repo}
 }
 
+func (s *Service) CreateWallet(ctx context.Context) (*model.Wallet, error) {
+	return s.repo.CreateWallet(ctx)
+}
+
+func (s *Service) GetWallet(ctx context.Context, walletID string) (*model.Wallet, error) {
+	return s.repo.GetWallet(ctx, walletID)
+}
+
+func (s *Service) Transfer(ctx context.Context, req model.TransferRequest) (*model.TransferResponse, error) {
+	return s.repo.Transfer(ctx, req)
+}
