@@ -1,0 +1,7 @@
+/bin/
+*.exe
+*.out
+*.test
+.coverprofile
+.gotmp
+.tmp_sign
