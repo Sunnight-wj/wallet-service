@@ -24,6 +24,11 @@ type TransferRequest struct {
 	Signature           string `json:"signature"`
 }
 
+type FaucetRequest struct {
+	WalletID string `json:"wallet_id"`
+	Amount   int64  `json:"amount"`
+}
+
 type TransferResponse struct {
 	SourceWalletID      string `json:"source_wallet_id"`
 	DestinationWalletID string `json:"destination_wallet_id"`

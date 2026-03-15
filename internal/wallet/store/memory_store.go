@@ -55,36 +55,56 @@ func (s *MemoryStore) CreateWallet(ctx context.Context) (*model.CreateWalletResp
 
 func (s *MemoryStore) GetWallet(ctx context.Context, walletID string) (*model.Wallet, error) {
 	_ = ctx
-	normalizedID, err := normalizeWalletID(walletID)
+	walletKey, err := normalizeWalletID(walletID)
 	if err != nil {
 		return nil, err
 	}
 
 	s.mu.RLock()
-	wallet, ok := s.accounts[normalizedID]
-	s.mu.RUnlock()
+	defer s.mu.RUnlock()
 
+	wallet, ok := s.accounts[walletKey]
 	if !ok {
 		return nil, ErrWalletNotFound
 	}
 	return cloneWallet(wallet), nil
 }
 
-func (s *MemoryStore) Transfer(ctx context.Context, req model.TransferRequest) (*model.TransferResponse, error) {
+func (s *MemoryStore) AddBalance(ctx context.Context, walletID string, amount int64) (*model.Wallet, error) {
 	_ = ctx
-
-	sourceID, err := normalizeWalletID(req.SourceWalletID)
+	walletKey, err := normalizeWalletID(walletID)
 	if err != nil {
 		return nil, err
 	}
-	destinationID, err := normalizeWalletID(req.DestinationWalletID)
+	if amount <= 0 {
+		return nil, ErrInvalidAmount
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	wallet, ok := s.accounts[walletKey]
+	if !ok {
+		return nil, ErrWalletNotFound
+	}
+	wallet.Balance += amount
+	return cloneWallet(wallet), nil
+}
+
+func (s *MemoryStore) Transfer(ctx context.Context, req model.TransferRequest) (*model.TransferResponse, error) {
+	_ = ctx
+	sourceKey, err := normalizeWalletID(req.SourceWalletID)
+	if err != nil {
+		return nil, err
+	}
+	destinationKey, err := normalizeWalletID(req.DestinationWalletID)
 	if err != nil {
 		return nil, err
 	}
 	if req.Amount <= 0 {
 		return nil, ErrInvalidAmount
 	}
-	if sourceID == destinationID {
+	if sourceKey == destinationKey {
 		return nil, ErrSameWallet
 	}
 	if req.Signature == "" {
@@ -94,48 +114,49 @@ func (s *MemoryStore) Transfer(ctx context.Context, req model.TransferRequest) (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	source, ok := s.accounts[sourceID]
+	src, ok := s.accounts[sourceKey]
 	if !ok {
 		return nil, ErrWalletNotFound
 	}
-	destination, ok := s.accounts[destinationID]
+	dst, ok := s.accounts[destinationKey]
 	if !ok {
 		return nil, ErrWalletNotFound
 	}
-	if req.Nonce != source.Nonce+1 {
+	if req.Nonce != src.Nonce+1 {
 		return nil, ErrInvalidNonce
 	}
 
-	signHash := hashTransferPayload(sourceID, destinationID, req.Amount, req.Nonce)
+	signHash := hashTransferPayload(sourceKey, destinationKey, req.Amount, req.Nonce)
 	signature, err := decodeSignature(req.Signature)
 	if err != nil {
 		return nil, ErrInvalidSig
 	}
 
+	// Recover signer address and ensure it matches source wallet.
 	recoveredPubKey, err := crypto.SigToPub(signHash, signature)
 	if err != nil {
 		return nil, ErrInvalidSig
 	}
 	recoveredAddr := strings.ToLower(crypto.PubkeyToAddress(*recoveredPubKey).Hex())
-	if recoveredAddr != sourceID {
+	if recoveredAddr != sourceKey {
 		return nil, ErrUnauthorized
 	}
 
-	if source.Balance < req.Amount {
+	if src.Balance < req.Amount {
 		return nil, ErrInsufficient
 	}
 
-	source.Balance -= req.Amount
-	destination.Balance += req.Amount
-	source.Nonce = req.Nonce
+	src.Balance -= req.Amount
+	dst.Balance += req.Amount
+	src.Nonce = req.Nonce
 
 	return &model.TransferResponse{
-		SourceWalletID:      source.WalletID,
-		DestinationWalletID: destination.WalletID,
+		SourceWalletID:      src.WalletID,
+		DestinationWalletID: dst.WalletID,
 		Amount:              req.Amount,
-		SourceBalance:       source.Balance,
-		DestinationBalance:  destination.Balance,
-		SourceNonce:         source.Nonce,
+		SourceBalance:       src.Balance,
+		DestinationBalance:  dst.Balance,
+		SourceNonce:         src.Nonce,
 	}, nil
 }
 
@@ -169,6 +190,7 @@ func decodeSignature(signatureHex string) ([]byte, error) {
 		return nil, ErrInvalidSig
 	}
 
+	// Convert 27/28 to 0/1 for go-ethereum recovery APIs.
 	if signature[64] >= 27 {
 		signature[64] -= 27
 	}

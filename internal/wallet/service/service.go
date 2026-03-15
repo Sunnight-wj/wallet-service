@@ -23,6 +23,10 @@ func (s *Service) GetWallet(ctx context.Context, walletID string) (*model.Wallet
 	return s.repo.GetWallet(ctx, walletID)
 }
 
+func (s *Service) AddBalance(ctx context.Context, walletID string, amount int64) (*model.Wallet, error) {
+	return s.repo.AddBalance(ctx, walletID, amount)
+}
+
 func (s *Service) Transfer(ctx context.Context, req model.TransferRequest) (*model.TransferResponse, error) {
 	return s.repo.Transfer(ctx, req)
 }
